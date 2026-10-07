@@ -224,6 +224,7 @@ const ConfigurationProperty = struct {
     @"enum": ?[]const []const u8 = null,
     format: ?[]const u8 = null,
     default: ?std.json.Value = null,
+    items: ?struct { type: []const u8 } = null,
 };
 
 fn generateVSCodeConfigFile(
@@ -235,7 +236,7 @@ fn generateVSCodeConfigFile(
     var config_file = try std.Io.Dir.cwd().createFile(io, path, .{});
     defer config_file.close(io);
 
-    const predefined_configurations: usize = 4;
+    const predefined_configurations: usize = 3;
     var configuration: std.json.ArrayHashMap(ConfigurationProperty) = .{};
     try configuration.map.ensureTotalCapacity(allocator, @intCast(predefined_configurations + config.options.len));
     defer {
@@ -285,6 +286,7 @@ fn generateVSCodeConfigFile(
             .@"enum" = option.@"enum",
             .format = if (std.mem.find(u8, option.name, "path") != null) "path" else null,
             .default = default,
+            .items = if (std.mem.eql(u8, option.type, "[]const []const u8")) .{ .type = "string" } else null,
         });
     }
 
