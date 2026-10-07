@@ -717,6 +717,35 @@ fn handleConfiguration(server: *Server, json: std.json.Value) error{ Canceled, O
         return;
     };
 
+    if (result == .object) {
+        inline for (comptime std.meta.fieldNames(configuration.UnresolvedConfig)) |field_name| {
+            if (@field(new_config, field_name) == null) {
+                const camel_name = comptime blk: {
+                    var buf: [field_name.len]u8 = undefined;
+                    var out_idx: usize = 0;
+                    var cap = false;
+                    for (field_name) |c| {
+                        if (c == '_') {
+                            cap = true;
+                        } else {
+                            buf[out_idx] = if (cap) std.ascii.toUpper(c) else c;
+                            out_idx += 1;
+                            cap = false;
+                        }
+                    }
+                    const final = buf[0..out_idx].*;
+                    break :blk &final;
+                };
+                if (result.object.get(camel_name)) |val| {
+                    const FieldType = @TypeOf(@field(new_config, field_name));
+                    if (std.json.parseFromValueLeaky(FieldType, arena, val, .{ .ignore_unknown_fields = true })) |parsed| {
+                        @field(new_config, field_name) = parsed;
+                    } else |_| {}
+                }
+            }
+        }
+    }
+
     const maybe_root_dir: ?[]const u8 = dir: {
         if (server.workspaces.items.len != 1) break :dir null;
         const workspace = server.workspaces.items[0];
@@ -745,6 +774,23 @@ fn handleConfiguration(server: *Server, json: std.json.Value) error{ Canceled, O
 
             field.* = absolute;
         }
+    }
+
+    if (new_config.formatter_path) |maybe_relative| resolve_formatter: {
+        if (maybe_relative.len == 0) break :resolve_formatter;
+        if (std.Io.Dir.path.isAbsolute(maybe_relative)) break :resolve_formatter;
+        if (std.mem.indexOfAny(u8, maybe_relative, "/\\") == null) break :resolve_formatter;
+
+        const root_dir = maybe_root_dir orelse {
+            log.err("relative path only supported for formatter_path with exactly one workspace", .{});
+            break :resolve_formatter;
+        };
+
+        const absolute = try std.Io.Dir.path.resolve(arena, &.{
+            root_dir, maybe_relative,
+        });
+
+        new_config.formatter_path = absolute;
     }
 
     try server.config_manager.setConfiguration(.lsp_configuration, &new_config);
@@ -1238,6 +1284,104 @@ fn willSaveWaitUntilHandler(server: *Server, arena: std.mem.Allocator, request: 
     return try text_edits.toOwnedSlice(arena);
 }
 
+fn formatSource(server: *Server, arena: std.mem.Allocator, handle: *DocumentStore.Handle) Error!?[]const u8 {
+    const config = &server.config_manager.config;
+    if (config.formatter_path) |formatter_exe| {
+        if (formatter_exe.len != 0 and std.process.can_spawn) {
+            return server.runExternalFormatter(arena, formatter_exe, config.formatter_args, handle.tree.source);
+        }
+    }
+    return try handle.tree.renderAlloc(arena);
+}
+
+fn runExternalFormatter(
+    server: *Server,
+    arena: std.mem.Allocator,
+    formatter_exe: []const u8,
+    formatter_args: []const []const u8,
+    source: [:0]const u8,
+) Error!?[]const u8 {
+    const tracy_zone = tracy.trace(@src());
+    defer tracy_zone.end();
+
+    var argv: std.ArrayList([]const u8) = .empty;
+    try argv.ensureTotalCapacity(arena, 1 + formatter_args.len);
+    argv.appendAssumeCapacity(formatter_exe);
+    argv.appendSliceAssumeCapacity(formatter_args);
+
+    var process = std.process.spawn(server.io, .{
+        .argv = argv.items,
+        .stdin = .pipe,
+        .stdout = .pipe,
+        .stderr = .pipe,
+        .expand_arg0 = .expand,
+    }) catch |err| switch (err) {
+        error.Canceled => return error.Canceled,
+        else => {
+            log.warn("Failed to spawn external formatter '{s}': {}", .{ formatter_exe, err });
+            return null;
+        },
+    };
+    defer process.kill(server.io);
+
+    process.stdin.?.writeStreamingAll(server.io, source) catch |err| switch (err) {
+        error.Canceled => return error.Canceled,
+        else => {
+            log.warn("Failed to write to external formatter stdin: {}", .{err});
+            return null;
+        },
+    };
+    process.stdin.?.close(server.io);
+    process.stdin = null;
+
+    var multi_reader_buffer: std.Io.File.MultiReader.Buffer(2) = undefined;
+    var multi_reader: std.Io.File.MultiReader = undefined;
+    multi_reader.init(arena, server.io, multi_reader_buffer.toStreams(), &.{ process.stdout.?, process.stderr.? });
+    defer multi_reader.deinit();
+
+    while (multi_reader.fill(64, .none)) |_| {} else |err| switch (err) {
+        error.EndOfStream => {},
+        error.Canceled => return error.Canceled,
+        else => {
+            log.warn("Failed to read from external formatter: {}", .{err});
+            return null;
+        },
+    }
+
+    const term = process.wait(server.io) catch |err| switch (err) {
+        error.Canceled => return error.Canceled,
+        else => {
+            log.warn("Failed waiting for external formatter: {}", .{err});
+            return null;
+        },
+    };
+
+    const stdout = multi_reader.reader(0).buffered();
+    const stderr = multi_reader.reader(1).buffered();
+
+    switch (term) {
+        .exited => |code| {
+            if (code != 0) {
+                log.warn("External formatter '{s}' exited with code {d}", .{ formatter_exe, code });
+                if (stderr.len != 0) {
+                    log.warn("stderr: {s}", .{stderr});
+                }
+                return null;
+            }
+        },
+        .signal => |sig| {
+            log.warn("External formatter '{s}' terminated with signal {t}", .{ formatter_exe, sig });
+            return null;
+        },
+        .stopped, .unknown => {
+            log.warn("External formatter '{s}' terminated unexpectedly", .{formatter_exe});
+            return null;
+        },
+    }
+
+    return try arena.dupe(u8, stdout);
+}
+
 fn formattingHandler(server: *Server, arena: std.mem.Allocator, request: types.document_formatting.Params) Error!?[]types.TextEdit {
     const document_uri = Uri.parse(arena, request.textDocument.uri) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -1247,11 +1391,12 @@ fn formattingHandler(server: *Server, arena: std.mem.Allocator, request: types.d
 
     if (handle.tree.errors.len != 0) return null;
 
-    const formatted = try handle.tree.renderAlloc(arena);
+    const formatted = try server.formatSource(arena, handle);
+    const formatted_source = formatted orelse return null;
 
-    if (std.mem.eql(u8, handle.tree.source, formatted)) return null;
+    if (std.mem.eql(u8, handle.tree.source, formatted_source)) return null;
 
-    const text_edits = try diff.edits(server.io, arena, handle.tree.source, formatted, server.offset_encoding);
+    const text_edits = try diff.edits(server.io, arena, handle.tree.source, formatted_source, server.offset_encoding);
     return text_edits.items;
 }
 
