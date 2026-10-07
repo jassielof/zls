@@ -121,6 +121,24 @@
             "description": "Path to a directory that will be used as zig's cache. Will default to `${KnownFolders.Cache}/zls`.",
             "type": "string",
             "default": null
+        },
+        "formatter_path": {
+            "description": "Specify the path to an external code formatter. If unset, the builtin Zig formatter is used. Can be an absolute path or the name of an executable in PATH.",
+            "type": "string",
+            "default": null
+        },
+        "formatter_args": {
+            "description": "Specify arguments to pass to the external code formatter. The formatter is expected to read unformatted code from stdin and output formatted code to stdout.",
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "default": []
+        },
+        "enable_organize_imports": {
+            "description": "Enable the 'source.organizeImports' code action to sort and organize @import declarations.",
+            "type": "boolean",
+            "default": true
         }
     }
 }

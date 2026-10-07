@@ -444,6 +444,29 @@ pub const Manager = struct {
                 value.* = null;
             }
         }
+
+        if (config.formatter_path) |path| {
+            if (path.len == 0) {
+                config.formatter_path = null;
+            } else if (std.Io.Dir.path.isAbsolute(path)) {
+                var is_ok = true;
+                if (std.Io.Dir.openFileAbsolute(io, path, .{})) |file| {
+                    file.close(io);
+                } else |err| switch (err) {
+                    error.Canceled => return error.Canceled,
+                    else => {
+                        try messages.ensureUnusedCapacity(allocator, 1);
+                        messages.appendAssumeCapacity(try std.fmt.allocPrint(
+                            allocator,
+                            "config option 'formatter_path': invalid file path '{s}': {}",
+                            .{ path, err },
+                        ));
+                        is_ok = false;
+                    },
+                }
+                if (!is_ok) config.formatter_path = null;
+            }
+        }
     }
 };
 
@@ -618,6 +641,7 @@ comptime {
     skip: for (std.meta.fieldNames(Config)) |field_name| {
         @setEvalBranchQuota(2_000);
         if (std.mem.find(u8, field_name, "path") == null) continue;
+        if (std.mem.eql(u8, field_name, "formatter_path")) continue :skip;
 
         for (file_system_config_options) |file_config| {
             if (std.mem.eql(u8, file_config.name, field_name)) continue :skip;

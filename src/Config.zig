@@ -78,4 +78,13 @@ zig_exe_path: ?[]const u8 = null,
 /// Path to a directory that will be used as zig's cache. Will default to `${KnownFolders.Cache}/zls`.
 global_cache_path: ?[]const u8 = null,
 
+/// Specify the path to an external code formatter. If unset, the builtin Zig formatter is used. Can be an absolute path or the name of an executable in PATH.
+formatter_path: ?[]const u8 = null,
+
+/// Specify arguments to pass to the external code formatter. The formatter is expected to read unformatted code from stdin and output formatted code to stdout.
+formatter_args: []const []const u8 = &.{},
+
+/// Enable the 'source.organizeImports' code action to sort and organize @import declarations.
+enable_organize_imports: bool = true,
+
 // DO NOT EDIT
