@@ -58,6 +58,7 @@ pub fn @"textDocument/codeAction"(server: *Server, arena: std.mem.Allocator, req
         .handle = handle,
         .offset_encoding = server.offset_encoding,
         .only_kinds = only_kinds,
+        .enable_organize_imports = server.config_manager.config.enable_organize_imports,
     };
 
     try builder.generateCodeAction(error_bundle);
@@ -77,6 +78,7 @@ pub const Builder = struct {
     handle: *DocumentStore.Handle,
     offset_encoding: offsets.Encoding,
     only_kinds: ?std.EnumSet(std.meta.Tag(types.CodeAction.Kind)),
+    enable_organize_imports: bool = true,
 
     actions: std.ArrayList(types.CodeAction) = .empty,
     fixall_text_edits: std.ArrayList(types.TextEdit) = .empty,
@@ -642,14 +644,6 @@ fn analyzeImportPlacement(tree: *const Ast, imports: []const ImportDecl) ImportP
     const starts_with_import = first_decl == first_import;
     const ends_with_import = last_decl == last_import;
 
-    if (starts_with_import and ends_with_import) {
-        // If there are only imports, choose "top" to avoid unnecessary newlines.
-        // Otherwise, having an import at the bottom is a strong signal that that is the preferred style.
-        const has_gaps = root_decls.len != imports.len;
-
-        return if (has_gaps) .bottom else .top;
-    }
-
     return if (!starts_with_import and ends_with_import) .bottom else .top;
 }
 
@@ -657,6 +651,7 @@ fn handleUnorganizedImport(builder: *Builder) error{OutOfMemory}!void {
     const tracy_zone = tracy.trace(@src());
     defer tracy_zone.end();
 
+    if (!builder.enable_organize_imports) return;
     if (!builder.wantKind(.@"source.organizeImports")) return;
 
     const tree = &builder.handle.tree;

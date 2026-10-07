@@ -587,8 +587,8 @@ test "organize imports - bottom placement with multiple functions" {
     );
 }
 
-test "organize imports - mixed placement defaults to bottom" {
-    // When imports are mixed (both top and bottom), consolidate at bottom
+test "organize imports - mixed placement consolidates at top" {
+    // When imports are mixed (both top and bottom), consolidate at top
     try testOrganizeImports(
         \\const std = @import("std");
         \\
@@ -597,13 +597,12 @@ test "organize imports - mixed placement defaults to bottom" {
         \\const xyz = @import("xyz.zig");
         \\const abc = @import("abc.zig");
     ,
-        \\fn main() void {}
-        \\
-        \\
         \\const std = @import("std");
         \\
         \\const abc = @import("abc.zig");
         \\const xyz = @import("xyz.zig");
+        \\
+        \\fn main() void {}
         \\
         \\
     );
@@ -785,6 +784,35 @@ test "organize imports - no action when already organized" {
         \\fn main() void {}
         \\
     );
+}
+
+test "organize imports - disabled when enable_organize_imports is false" {
+    var ctx: Context = try .init();
+    defer ctx.deinit();
+    ctx.server.config_manager.config.enable_organize_imports = false;
+
+    const source =
+        \\const b = @import("b.zig");
+        \\const a = @import("a.zig");
+    ;
+
+    const uri = try ctx.addDocument(.{ .source = source });
+
+    const params: types.CodeAction.Params = .{
+        .textDocument = .{ .uri = uri.raw },
+        .range = .{
+            .start = .{ .line = 0, .character = 0 },
+            .end = offsets.indexToPosition(source, source.len, ctx.server.offset_encoding),
+        },
+        .context = .{
+            .diagnostics = &.{},
+            .only = &.{.@"source.organizeImports"},
+        },
+    };
+
+    @setEvalBranchQuota(5000);
+    const response = try ctx.server.sendRequestSync(ctx.arena.allocator(), "textDocument/codeAction", params) orelse return;
+    try std.testing.expectEqual(@as(usize, 0), response.len);
 }
 
 test "convert multiline string literal" {
